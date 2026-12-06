@@ -1,0 +1,119 @@
+name: build
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: En yeni kaynak ZIP'ini ac
+        id: unzip
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          best=""; best_ts=0
+          for f in Lumen-*-Source*.zip; do
+            ts=$(git log -1 --format=%ct -- "$f" || echo 0)
+            echo "  aday: $f (son commit zamani: $ts)"
+            if [ "$ts" -ge "$best_ts" ]; then best="$f"; best_ts="$ts"; fi
+          done
+          if [ -z "$best" ]; then echo "::error::Depo kokunde Lumen-*-Source.zip bulunamadi"; exit 1; fi
+          echo "Kullanilan ZIP: $best"
+          rm -rf lumen
+          unzip -q "$best"
+          test -f lumen/build.gradle || { echo "::error::ZIP icinde lumen/build.gradle yok"; exit 1; }
+          test -f lumen/gradlew || { echo "::error::ZIP icinde lumen/gradlew yok"; exit 1; }
+
+      - uses: gradle/actions/wrapper-validation@v6
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Gradle wrapper - dagitimi indir ve Gradle'in resmi sha256'siyla dogrula
+        id: wrapper
+        shell: bash
+        working-directory: lumen
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew --version
+          V=$(sed -n 's#.*gradle-\([0-9.]*\)-bin.zip#\1#p' gradle/wrapper/gradle-wrapper.properties)
+          sh ci/verify-gradle-dist.sh "$V"
+
+      - name: Gercek derleme - Loom, Minecraft 1.21.11, Java derlemesi, remapJar, JAR
+        id: gradle
+        shell: bash
+        working-directory: lumen
+        run: |
+          set -euo pipefail
+          ./gradlew clean build --stacktrace 2>&1 | tee ../gradle-build.log
+
+      - name: JAR'i dogrula (icerik, mod kimligi, remap, stub sizintisi)
+        id: verifyjar
+        shell: bash
+        working-directory: lumen
+        run: |
+          set -euo pipefail
+          MC=$(sed -n 's/^minecraft_version=//p' gradle.properties)
+          VER=$(sed -n 's/^jar_version=//p' gradle.properties)
+          JAR="build/libs/Lumen-${VER}-${MC}.jar"
+          ls -l build/libs/
+          python3 ci/verify_jar.py "$JAR" --version "$VER" --mc "$MC" --src src/main/java 2>&1 | tee ../jar-verify.log
+          echo "jar=lumen/${JAR}" >> "$GITHUB_OUTPUT"
+
+      - name: JAR'i yukle (yalnizca dogrulanmis, gercek JAR)
+        uses: actions/upload-artifact@v7
+        with:
+          name: Lumen-JAR
+          path: ${{ steps.verifyjar.outputs.jar }}
+          if-no-files-found: error
+
+      - name: Self-test (taklit Minecraft; gercek API kaniti DEGIL)
+        id: selftest
+        if: ${{ !cancelled() }}
+        shell: bash
+        working-directory: lumen
+        run: |
+          set -euo pipefail
+          sh selftest/run.sh 2>&1 | tee ../selftest.log
+
+      - name: Ozet
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          {
+            echo "## Lumen derleme ozeti"
+            echo "| Asama | Sonuc |"
+            echo "|---|---|"
+            echo "| Gradle wrapper + resmi sha256 | ${{ steps.wrapper.outcome }} |"
+            echo "| Gercek derleme (Loom, Minecraft 1.21.11, remapJar) | ${{ steps.gradle.outcome }} |"
+            echo "| JAR dogrulama | ${{ steps.verifyjar.outcome }} |"
+            echo "| Self-test (taklit Minecraft) | ${{ steps.selftest.outcome }} |"
+            echo
+            echo "Self-test taklit Minecraft ile calisir; gercek oyun uyumlulugunun kaniti degildir."
+            echo '```'
+            grep -hE "^Sonuc|GUI testi ozeti|Derleme kaniti" selftest.log 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Gunlukleri yukle
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: Lumen-raporlar
+          path: |
+            gradle-build.log
+            jar-verify.log
+            selftest.log
+            lumen/build/reports/**
+          if-no-files-found: ignore
