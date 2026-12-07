@@ -39,16 +39,16 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Gradle wrapper - dagitimi indir ve Gradle'in resmi sha256'siyla dogrula
+      - name: Gradle wrapper - resmi sha256'yi wrapper'a sabitle ve dagitimi indir (Gradle indirmeyi dogrular)
         id: wrapper
         shell: bash
         working-directory: lumen
         run: |
           set -euo pipefail
           chmod +x gradlew
-          ./gradlew --version
           V=$(sed -n 's#.*gradle-\([0-9.]*\)-bin.zip#\1#p' gradle/wrapper/gradle-wrapper.properties)
-          sh ci/verify-gradle-dist.sh "$V"
+          sh ci/pin-gradle-sha.sh "$V" gradle/wrapper/gradle-wrapper.properties
+          ./gradlew --version
 
       - name: Gercek derleme - Loom, Minecraft 1.21.11, Java derlemesi, remapJar, JAR
         id: gradle
