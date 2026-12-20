@@ -7,113 +7,65 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
-      - name: En yeni kaynak ZIP'ini ac
-        id: unzip
+      - name: En yeni Lodos ZIP'ini ac
         shell: bash
         run: |
           set -euo pipefail
           shopt -s nullglob
           best=""; best_ts=0
-          for f in Lumen-*-Source*.zip; do
-            ts=$(git log -1 --format=%ct -- "$f" || echo 0)
-            echo "  aday: $f (son commit zamani: $ts)"
+          for f in Lodos-*Source*.zip; do
+            ts=$(git log -1 --format=%ct -- "$f")
+            echo "  aday: $f"
             if [ "$ts" -ge "$best_ts" ]; then best="$f"; best_ts="$ts"; fi
           done
-          if [ -z "$best" ]; then echo "::error::Depo kokunde Lumen-*-Source.zip bulunamadi"; exit 1; fi
+          if [ -z "$best" ]; then echo "::error::Repoda Lodos-Source.zip bulunamadi"; exit 1; fi
           echo "Kullanilan ZIP: $best"
-          rm -rf lumen
-          unzip -q "$best"
-          test -f lumen/build.gradle || { echo "::error::ZIP icinde lumen/build.gradle yok"; exit 1; }
-          test -f lumen/gradlew || { echo "::error::ZIP icinde lumen/gradlew yok"; exit 1; }
-
-      - uses: gradle/actions/wrapper-validation@v6
+          rm -rf lodos
+          mkdir lodos
+          unzip -q "$best" -d lodos
+          test -f lodos/build.gradle || { echo "::error::ZIP icinde build.gradle yok"; exit 1; }
+          test -f lodos/gradlew || { echo "::error::ZIP icinde gradlew yok"; exit 1; }
 
       - uses: actions/setup-java@v5
         with:
-          distribution: temurin
-          java-version: 21
+          distribution: microsoft
+          java-version: '25'
 
-      - name: Gradle wrapper - resmi sha256'yi wrapper'a sabitle ve dagitimi indir (Gradle indirmeyi dogrular)
-        id: wrapper
+      - name: Derle
         shell: bash
-        working-directory: lumen
+        working-directory: lodos
         run: |
           set -euo pipefail
           chmod +x gradlew
-          V=$(sed -n 's#.*gradle-\([0-9.]*\)-bin.zip#\1#p' gradle/wrapper/gradle-wrapper.properties)
-          sh ci/pin-gradle-sha.sh "$V" gradle/wrapper/gradle-wrapper.properties
-          ./gradlew --version
-
-      - name: Gercek derleme - Loom, Minecraft 1.21.11, Java derlemesi, remapJar, JAR
-        id: gradle
-        shell: bash
-        working-directory: lumen
-        run: |
-          set -euo pipefail
-          ./gradlew clean build --stacktrace 2>&1 | tee ../gradle-build.log
-
-      - name: JAR'i dogrula (icerik, mod kimligi, remap, stub sizintisi)
-        id: verifyjar
-        shell: bash
-        working-directory: lumen
-        run: |
-          set -euo pipefail
-          MC=$(sed -n 's/^minecraft_version=//p' gradle.properties)
-          VER=$(sed -n 's/^jar_version=//p' gradle.properties)
-          JAR="build/libs/Lumen-${VER}-${MC}.jar"
+          # En yeni Yarn surumunu Fabric'ten al; alinamazsa gradle.properties'teki deger kullanilir.
+          YARN=$(curl -fsSL https://meta.fabricmc.net/v2/versions/yarn/1.21.11 | python3 -c "import sys,json; print(json.load(sys.stdin)[0]['version'])" || true)
+          echo "Yarn: ${YARN:-gradle.properties degeri}"
+          if [ -n "$YARN" ]; then
+            ./gradlew build -Pyarn_mappings="$YARN" --stacktrace 2>&1 | tee ../gradle-build.log
+          else
+            ./gradlew build --stacktrace 2>&1 | tee ../gradle-build.log
+          fi
           ls -l build/libs/
-          python3 ci/verify_jar.py "$JAR" --version "$VER" --mc "$MC" --src src/main/java 2>&1 | tee ../jar-verify.log
-          echo "jar=lumen/${JAR}" >> "$GITHUB_OUTPUT"
 
-      - name: JAR'i yukle (yalnizca dogrulanmis, gercek JAR)
+      - name: JAR'i yukle
         uses: actions/upload-artifact@v7
         with:
-          name: Lumen-JAR
-          path: ${{ steps.verifyjar.outputs.jar }}
+          name: Lodos-JAR
+          path: |
+            lodos/build/libs/lodos-*.jar
+            !lodos/build/libs/*-sources.jar
           if-no-files-found: error
 
-      - name: Self-test (taklit Minecraft; gercek API kaniti DEGIL)
-        id: selftest
-        if: ${{ !cancelled() }}
-        shell: bash
-        working-directory: lumen
-        run: |
-          set -euo pipefail
-          sh selftest/run.sh 2>&1 | tee ../selftest.log
-
-      - name: Ozet
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          {
-            echo "## Lumen derleme ozeti"
-            echo "| Asama | Sonuc |"
-            echo "|---|---|"
-            echo "| Gradle wrapper + resmi sha256 | ${{ steps.wrapper.outcome }} |"
-            echo "| Gercek derleme (Loom, Minecraft 1.21.11, remapJar) | ${{ steps.gradle.outcome }} |"
-            echo "| JAR dogrulama | ${{ steps.verifyjar.outcome }} |"
-            echo "| Self-test (taklit Minecraft) | ${{ steps.selftest.outcome }} |"
-            echo
-            echo "Self-test taklit Minecraft ile calisir; gercek oyun uyumlulugunun kaniti degildir."
-            echo '```'
-            grep -hE "^Sonuc|GUI testi ozeti|Derleme kaniti" selftest.log 2>/dev/null || true
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Gunlukleri yukle
-        if: ${{ !cancelled() }}
+      - name: Derleme gunlugu
+        if: ${{ always() }}
         uses: actions/upload-artifact@v7
         with:
-          name: Lumen-raporlar
-          path: |
-            gradle-build.log
-            jar-verify.log
-            selftest.log
-            lumen/build/reports/**
+          name: Lodos-log
+          path: gradle-build.log
           if-no-files-found: ignore
