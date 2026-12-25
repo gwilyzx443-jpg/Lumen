@@ -1,20 +1,71 @@
 name: build
-on: [push, workflow_dispatch]
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v6
         with:
-          distribution: temurin
-          java-version: '21'
-      - uses: gradle/actions/setup-gradle@v4
+          fetch-depth: 0
+
+      - name: En yeni Lodos ZIP'ini ac
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          best=""; best_ts=0
+          for f in Lodos-*Source*.zip; do
+            ts=$(git log -1 --format=%ct -- "$f")
+            echo "  aday: $f"
+            if [ "$ts" -ge "$best_ts" ]; then best="$f"; best_ts="$ts"; fi
+          done
+          if [ -z "$best" ]; then echo "::error::Repoda Lodos-Source.zip bulunamadi"; exit 1; fi
+          echo "Kullanilan ZIP: $best"
+          rm -rf lodos
+          mkdir lodos
+          unzip -q "$best" -d lodos
+          test -f lodos/build.gradle || { echo "::error::ZIP icinde build.gradle yok"; exit 1; }
+          test -f lodos/gradlew || { echo "::error::ZIP icinde gradlew yok"; exit 1; }
+
+      - uses: actions/setup-java@v5
         with:
-          gradle-version: '9.2.1'
-      - run: unzip -o netherite-dura.zip
-      - run: gradle build --no-daemon
-      - uses: actions/upload-artifact@v4
+          distribution: microsoft
+          java-version: '25'
+
+      - name: Derle
+        shell: bash
+        working-directory: lodos
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          # En yeni Yarn surumunu Fabric'ten al; alinamazsa gradle.properties'teki deger kullanilir.
+          YARN=$(curl -fsSL https://meta.fabricmc.net/v2/versions/yarn/1.21.11 | python3 -c "import sys,json; print(json.load(sys.stdin)[0]['version'])" || true)
+          echo "Yarn: ${YARN:-gradle.properties degeri}"
+          if [ -n "$YARN" ]; then
+            ./gradlew build -Pyarn_mappings="$YARN" --stacktrace 2>&1 | tee ../gradle-build.log
+          else
+            ./gradlew build --stacktrace 2>&1 | tee ../gradle-build.log
+          fi
+          ls -l build/libs/
+
+      - name: JAR'i yukle
+        uses: actions/upload-artifact@v7
         with:
-          name: netherite-dura-jar
-          path: build/libs/*.jar
+          name: Lodos-JAR
+          path: |
+            lodos/build/libs/lodos-*.jar
+            !lodos/build/libs/*-sources.jar
+          if-no-files-found: error
+
+      - name: Derleme gunlugu
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: Lodos-log
+          path: gradle-build.log
+          if-no-files-found: ignore
